@@ -1,0 +1,19 @@
+# Flutter
+.dart_tool/
+.packages
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+*.iml
+.idea/
+# Android signing
+android/key.properties
+android/*.jks
+android/app/*.jks
+# Generated
+# Local
+*.deb
+release/
+
+# Logs
+flutter_*.log
