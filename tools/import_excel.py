@@ -17,7 +17,7 @@ SCHEMA = """
 create table if not exists meta (key text primary key, value text);
 create table if not exists months (
   id text primary key, year integer not null, month integer not null,
-  net_income real not null default 0, updated_at text, unique(year, month));
+  net_income real not null default 0, updated_at text, period_from text, period_to text, unique(year, month));
 create table if not exists entries (
   id text primary key, month_id text not null references months(id) on delete cascade,
   section text not null, name text not null, amount real not null default 0,

@@ -74,6 +74,8 @@ const _migrations = [
   ('entries', 'origin_id', 'text'),
   ('entries', 'origin_label', 'text'),
   ('recurring', 'end_date', 'text'),
+  ('months', 'period_from', 'text'),
+  ('months', 'period_to', 'text'),
   ('settings', 'mtime', 'integer'), ('recurring', 'mtime', 'integer'), ('months', 'mtime', 'integer'),
   ('persons', 'mtime', 'integer'), ('entries', 'mtime', 'integer'), ('budgets', 'mtime', 'integer'),
   ('cigarette_savings', 'mtime', 'integer'), ('savings_account', 'mtime', 'integer'), ('loans', 'mtime', 'integer'),
@@ -413,7 +415,7 @@ class Repo {
   }
 
   Future<SyncResult> _applyTemplates(Month m, Settings st, {required bool createWeeks, Set<String>? sections, bool removeStale = false}) async {
-    final period = Period.of(m.year, m.month, st.periodStartDay);
+    final period = m.period(st.periodStartDay);
     bool inScope(String section) => sections == null || sections.contains(section);
     final all = await recurring();
     final templates = all.where((r) => r.active && r.appliesTo(period) && inScope(r.section)).toList();
@@ -614,6 +616,47 @@ class Repo {
   Future<List<Month>> months() async =>
       (await db.query('months', orderBy: 'year, month')).map(Month.fromMap).toList();
 
+  /// Eigenen Zeitraum für einen Monat setzen (null/null = zurück zum Standard aus dem Zahltag).
+  /// [recalcWeeks]: Bargeldwochen neu erzeugen – nicht übertragene Wochen werden ersetzt,
+  /// Wochen mit Übertrag und eigene Bargeld-Posten bleiben. [prorate]: angebrochene Wochen am
+  /// Rand anteilig (Tage/7 × Wochenbudget, auf ganze Euro gerundet), sonst nur Wochen mit
+  /// Mehrheit der Tage im Zeitraum.
+  Future<void> setMonthPeriod(Month m, DateTime? from, DateTime? to, {bool recalcWeeks = true, bool prorate = true}) async {
+    final st = await settings();
+    String? iso(DateTime? d) => d?.toIso8601String().substring(0, 10);
+    await _write((d) async {
+      await d.update('months', {'period_from': iso(from), 'period_to': iso(to), 'updated_at': _now()}, where: 'id = ?', whereArgs: [m.id]);
+      if (!recalcWeeks) return;
+      final period = (from != null && to != null) ? Period(from, to) : Period.of(m.year, m.month, st.periodStartDay);
+      final budgets = (await d.query('budgets', where: 'month_id = ?', whereArgs: [m.id])).map(Budget.fromMap).toList();
+      final weekRe = RegExp(r'^Woche \d+$');
+      final kept = <Budget>[];
+      for (final b in budgets) {
+        if (b.templateId == null && weekRe.hasMatch(b.name) && b.spent == 0) {
+          await d.delete('budgets', where: 'id = ?', whereArgs: [b.id]);
+        } else if (weekRe.hasMatch(b.name)) {
+          kept.add(b);
+        }
+      }
+      final weeks = prorate ? period.weeksClipped() : period.weeks();
+      var n = 1;
+      for (final w in weeks) {
+        // Woche mit bereits übertragenem Geld für denselben Zeitraum nicht doppelt anlegen
+        final dup = kept.any((k) => k.dateFrom != null && k.dateTo != null &&
+            !k.dateTo!.isBefore(w.from) && !k.dateFrom!.isAfter(w.to));
+        if (!dup) {
+          final amount = prorate && w.days < 7 ? (st.defaultWeekBudget * w.days / 7).roundToDouble() : st.defaultWeekBudget;
+          await d.insert('budgets', {...Budget(id: '', monthId: m.id, name: 'Woche $n', dateFrom: w.from, dateTo: w.to,
+              budget: amount, spent: 0, sortOrder: n).toInsert(), 'id': newId()});
+        }
+        n++;
+      }
+      // eigene Bargeld-Posten aus Vorlagen auf den neuen Zeitraum ziehen
+      await d.update('budgets', {'date_from': iso(period.from), 'date_to': iso(period.to)},
+          where: 'month_id = ? and template_id is not null and spent = 0', whereArgs: [m.id]);
+    });
+  }
+
   Future<void> updateNetIncome(String monthId, double v) =>
       _write((d) => d.update('months', {'net_income': v, 'updated_at': _now()}, where: 'id = ?', whereArgs: [monthId]));
 
@@ -652,7 +695,7 @@ class Repo {
       final next = await ensureMonth(ny, nm);
       // Übernommene Posten sind am ersten Tag des Folgemonats-Zeitraums fällig
       final st = await settings();
-      final dueNext = Period.of(ny, nm, st.periodStartDay).from;
+      final dueNext = next.period(st.periodStartDay).from;
       await _write((d) async {
         await d.update('entries', {'deferred': 1, 'paid': 0}, where: 'id = ?', whereArgs: [e.id]);
         final exists = await d.query('entries', where: 'origin_id = ?', whereArgs: [e.id]);

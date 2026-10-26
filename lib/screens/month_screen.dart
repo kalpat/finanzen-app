@@ -115,6 +115,52 @@ class _MonthScreenState extends State<MonthScreen> with TickerProviderStateMixin
     if (created != null) { _months = await repo.months(); await _select(_months.firstWhere((m) => m.id == created.id)); }
   }
 
+  /// Eigenen Zeitraum für den Monat festlegen, Bargeldwochen neu berechnen
+  Future<void> _editPeriod() async {
+    final m = _current!;
+    final std = Period.of(m.year, m.month, _settings.periodStartDay);
+    var cur = m.period(_settings.periodStartDay);
+    var from = cur.from, to = cur.to;
+    var recalc = true, prorate = true;
+    String preview() {
+      if (to.isBefore(from)) return 'Ende liegt vor dem Beginn.';
+      final p = Period(from, to);
+      final weeks = prorate ? p.weeksClipped() : p.weeks();
+      final w = _settings.defaultWeekBudget;
+      final parts = [for (final x in weeks) '${fmtShort(x.from)}–${fmtShort(x.to)}: ${fmtMoney(prorate && x.days < 7 ? (w * x.days / 7).roundToDouble() : w)}'];
+      return '${p.days} Tage, ${weeks.length} Wochen:\n${parts.join('\n')}';
+    }
+    final ok = await showDialog<String>(context: context, builder: (c) => StatefulBuilder(builder: (c, setS) => AlertDialog(
+      title: Text('Zeitraum ${m.label}'),
+      content: SizedBox(width: 420, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('Standard laut Zahltag: ${fmtDate(std.from)} – ${fmtDate(std.to)}', style: Theme.of(c).textTheme.bodySmall),
+        const SizedBox(height: 12),
+        Row(children: [
+          Expanded(child: DateField(value: from, label: 'Beginnt am', clearable: false, onChanged: (d) => setS(() => from = d ?? from))),
+          const SizedBox(width: 8),
+          Expanded(child: DateField(value: to, label: 'Endet am', clearable: false, onChanged: (d) => setS(() => to = d ?? to))),
+        ]),
+        const SizedBox(height: 8),
+        CheckboxListTile(dense: true, contentPadding: EdgeInsets.zero, value: recalc, onChanged: (v) => setS(() => recalc = v ?? true),
+            title: const Text('Bargeldwochen neu berechnen'),
+            subtitle: const Text('Nicht übertragene Wochen werden ersetzt; Wochen mit Übertrag und eigene Posten bleiben.', style: TextStyle(fontSize: 12))),
+        if (recalc) CheckboxListTile(dense: true, contentPadding: EdgeInsets.zero, value: prorate, onChanged: (v) => setS(() => prorate = v ?? true),
+            title: const Text('Angebrochene Wochen anteilig'),
+            subtitle: const Text('Randwochen bekommen Tage/7 des Wochenbudgets – sonst nur Wochen mit mindestens 4 Tagen im Zeitraum.', style: TextStyle(fontSize: 12))),
+        if (recalc) Padding(padding: const EdgeInsets.only(top: 4), child: Text(preview(), style: Theme.of(c).textTheme.bodySmall)),
+      ]))),
+      actions: [
+        if (m.hasCustomPeriod) TextButton(onPressed: () => Navigator.pop(c, 'reset'), child: const Text('Standard verwenden')),
+        TextButton(onPressed: () => Navigator.pop(c), child: const Text('Abbrechen')),
+        FilledButton(onPressed: to.isBefore(from) ? null : () => Navigator.pop(c, 'save'), child: const Text('Übernehmen')),
+      ],
+    )));
+    if (ok == null) return;
+    final isStd = ok == 'reset' || (from == std.from && to == std.to);
+    await guard(context, () => repo.setMonthPeriod(m, isStd ? null : from, isStd ? null : to, recalcWeeks: recalc, prorate: prorate));
+    await _reload();
+  }
+
   Future<void> _syncTemplates() async {
     await showSyncDialog(context, preselect: _current);
     await _reload();
@@ -395,12 +441,14 @@ class _MonthScreenState extends State<MonthScreen> with TickerProviderStateMixin
             PopupMenuButton<String>(
               onSelected: (v) {
                 if (v == 'sync') _syncTemplates();
+                if (v == 'period') _editPeriod();
                 if (v == 'new') _newMonth();
                 if (v == 'delete') _deleteMonth();
                 widget.onExtra?.call(v);
               },
               itemBuilder: (_) => [
                 if (_current != null) ...const [
+                  PopupMenuItem(value: 'period', child: Text('Zeitraum & Bargeldwochen…')),
                   PopupMenuItem(value: 'sync', child: Text('Vorlagen abgleichen')),
                   PopupMenuItem(value: 'new', child: Text('Bestimmten Monat anlegen')),
                   PopupMenuItem(value: 'delete', child: Text('Monat löschen')),
@@ -414,7 +462,7 @@ class _MonthScreenState extends State<MonthScreen> with TickerProviderStateMixin
       );
 
   String _periodText(Month m) {
-    final p = Period.of(m.year, m.month, _settings.periodStartDay);
+    final p = m.period(_settings.periodStartDay);
     return '${fmtShort(p.from)} – ${fmtDate(p.to)}';
   }
 

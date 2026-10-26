@@ -395,6 +395,31 @@ void main() {
     expect(d.of(Section.fixed).map((e) => e.name).toList(), ['Y', 'Z']); // Fixkosten bleiben in Reihenfolge
   });
 
+  test('Eigener Monatszeitraum: Wochen neu, Randwochen anteilig, Übertragenes bleibt', () async {
+    await r.saveSettings(Settings(periodStartDay: 28, netIncome: 3000, defaultWeekBudget: 50));
+    for (final m in await r.months()) { await r.deleteMonth(m.id); }
+    final nov = await r.ensureMonth(2026, 11); // Standard 28.10.–27.11.
+    var d = await r.monthData(nov);
+    final firstWeek = d.budgets.firstWhere((b) => b.name == 'Woche 1');
+    firstWeek.spent = 50; await r.updateBudget(firstWeek); // schon übertragen
+    // Monat soll schon am 21.10. (Mi) beginnen und bis 30.11. (Mo) laufen
+    await r.setMonthPeriod(nov, DateTime(2026, 10, 21), DateTime(2026, 11, 30));
+    d = await r.monthData((await r.months()).firstWhere((m) => m.id == nov.id));
+    expect(d.month.hasCustomPeriod, isTrue);
+    final weeks = d.budgets.where((b) => b.name.startsWith('Woche')).toList()..sort((a, b) => a.dateFrom!.compareTo(b.dateFrom!));
+    expect(weeks.first.dateFrom, DateTime(2026, 10, 21));       // angebrochen: Mi–So = 5 Tage
+    expect(weeks.first.budget, 36);                             // 50 * 5/7 = 35,7 -> 36
+    expect(weeks.last.dateTo, DateTime(2026, 11, 30));          // nur Montag
+    expect(weeks.last.budget, 7);                               // 50 * 1/7 = 7,1 -> 7
+    expect(weeks.where((b) => b.spent == 50).length, 1);        // übertragene Woche blieb erhalten
+    expect(weeks.where((b) => b.dateFrom == firstWeek.dateFrom).length, 1); // nicht doppelt
+    // zurück zum Standard
+    await r.setMonthPeriod(nov, null, null);
+    final back = (await r.months()).firstWhere((m) => m.id == nov.id);
+    expect(back.hasCustomPeriod, isFalse);
+    expect(back.period(28).from, DateTime(2026, 10, 28));
+  });
+
   test('Beim Öffnen existieren aktueller und nächster Monat', () async {
     final st = await r.settings();
     final (y, m) = Period.monthFor(DateTime.now(), st.periodStartDay);

@@ -15,11 +15,19 @@ class Month {
   final int month;
   double netIncome;
   DateTime? updatedAt;
-  Month({required this.id, required this.year, required this.month, required this.netIncome, this.updatedAt});
+  /// Eigener Zeitraum dieses Monats (sonst aus dem Zahltag der Einstellungen)
+  DateTime? periodFrom;
+  DateTime? periodTo;
+  Month({required this.id, required this.year, required this.month, required this.netIncome, this.updatedAt,
+    this.periodFrom, this.periodTo});
   factory Month.fromMap(Map<String, dynamic> m) => Month(
         id: m['id'], year: m['year'], month: m['month'],
-        netIncome: _d(m['net_income']), updatedAt: _date(m['updated_at']));
+        netIncome: _d(m['net_income']), updatedAt: _date(m['updated_at']),
+        periodFrom: _date(m['period_from']), periodTo: _date(m['period_to']));
   String get label => '${monthNames[month - 1]} $year';
+  bool get hasCustomPeriod => periodFrom != null && periodTo != null;
+  /// Gültiger Zeitraum: eigener, sonst Standard aus dem Zahltag
+  Period period(int startDay) => hasCustomPeriod ? Period(periodFrom!, periodTo!) : Period.of(year, month, startDay);
 }
 
 enum Section { fixed, credit, other }
@@ -234,6 +242,21 @@ class Period {
     if (c.isBefore(from)) c = DateTime(to.year, to.month, _clampDay(to.year, to.month, day));
     if (c.isAfter(to)) c = to;
     return c;
+  }
+
+  int get days => to.difference(from).inDays + 1;
+
+  /// Alle Mo–So-Wochen, die den Zeitraum berühren, auf den Zeitraum zugeschnitten.
+  /// Angebrochene Wochen am Rand sind kürzer als 7 Tage (für anteilige Budgets).
+  List<Period> weeksClipped() {
+    final out = <Period>[];
+    var monday = DateTime(from.year, from.month, from.day).subtract(Duration(days: from.weekday - 1));
+    while (!monday.isAfter(to)) {
+      final sunday = monday.add(const Duration(days: 6));
+      out.add(Period(monday.isBefore(from) ? from : monday, sunday.isAfter(to) ? to : sunday));
+      monday = monday.add(const Duration(days: 7));
+    }
+    return out;
   }
 
   /// Mo–So-Wochen, deren Mehrheit der Tage (>= 4) in diesem Zeitraum liegt

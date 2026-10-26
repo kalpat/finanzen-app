@@ -44,6 +44,12 @@ wird im Folgemonat automatisch als zusätzlicher Posten vorgemerkt (orange, „�
 dort frei bearbeitbar (z.B. Mahngebühr). Markierung zurücknehmen entfernt die Vormerkung, solange
 sie nicht bezahlt ist.
 
+**Eigener Zeitraum je Monat:** Monatsmenü → „Zeitraum & Bargeldwochen…“. Beginn und Ende frei
+wählbar (auch überlappend mit dem Nachbarmonat). Die Bargeldwochen werden dabei neu berechnet –
+angebrochene Randwochen anteilig (Tage/7 × Wochenbudget) – und lassen sich danach einzeln anpassen.
+Bereits übertragene Wochen und eigene Bargeld-Posten bleiben erhalten. „Standard verwenden“ setzt
+den Monat auf den Zahltag-Zeitraum zurück.
+
 Bestehende Monate ändern sich nicht von selbst. **Vorlagen → „Mit Monat abgleichen“** (oder im
 Monatsmenü „Vorlagen abgleichen“) öffnet einen Dialog: Bereiche (Fixkosten, Kredite, Bargeld) und
 Monate wählen. Fehlende Posten werden ergänzt, Beträge/Fälligkeiten noch offener Posten
