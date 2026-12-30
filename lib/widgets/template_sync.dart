@@ -58,6 +58,37 @@ class _TemplateSyncBoxState extends State<TemplateSyncBox> {
     });
 }
 
+/// Auswahl im Dialog: aus dem Posten eine Vorlage machen, optional mit letzter Buchung.
+class RepeatChoice {
+  bool on = false;
+  DateTime? endDate;
+}
+
+/// Schalter „Monatlich wiederholen“ für Posten ohne Vorlage. [day]: Abbuchungstag laut Fälligkeit.
+class RepeatBox extends StatefulWidget {
+  final RepeatChoice choice;
+  final int? day;
+  final bool withEnd;
+  const RepeatBox({super.key, required this.choice, this.day, this.withEnd = true});
+  @override
+  State<RepeatBox> createState() => _RepeatBoxState();
+}
+
+class _RepeatBoxState extends State<RepeatBox> {
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.choice;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('Monatlich wiederholen'),
+          subtitle: Text('Legt eine Vorlage an${widget.day == null ? '' : ' (Abbuchung am ${widget.day}.)'}. '
+              'Gilt auch für bereits angelegte Folgemonate.', style: const TextStyle(fontSize: 12)),
+          value: c.on, onChanged: (v) => setState(() => c.on = v)),
+      if (c.on && widget.withEnd) DateField(value: c.endDate, label: 'Letzte Buchung am (leer = unbegrenzt)',
+          onChanged: (d) => setState(() => c.endDate = d)),
+    ]);
+  }
+}
+
 /// null = abgebrochen, false = nur in diesem Monat löschen, true = Vorlage ebenfalls löschen
 Future<bool?> showDeleteWithTemplateDialog(BuildContext context,
     {required String title, required String name, required Recurring template, required String monthLabel}) =>

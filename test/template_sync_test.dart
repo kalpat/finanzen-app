@@ -176,6 +176,42 @@ void main() {
     expect((await pc.monthData(at(ms, 1))).of(Section.credit).single.dueDate, DateTime(from.year, from.month + 1, 2));
   });
 
+  test('Monatlich wiederholen: Vorlage, Verknüpfung, Folgemonate bis zur letzten Buchung, nichts doppelt', () async {
+    await resetMonths();
+    final later = DateTime(now.year, now.month + 2);
+    await pc.ensureMonth(later.year, later.month);
+    final ms = await pc.months();
+    Entry rate(Month m, double v) => Entry(id: '', monthId: m.id, section: Section.credit, name: 'OTTO', amount: v, paid: false, sortOrder: 0);
+    final post = await pc.addEntry(rate(at(ms, 0), 20));
+    final same = await pc.addEntry(rate(at(ms, 1), 20));   // schon von Hand vorgetragen
+    final other = await pc.addEntry(rate(at(ms, 1), 33));  // anderer Kauf, gleicher Name
+    final end = at(ms, 1).period(1).to;
+    final t = await pc.makeRecurring(post.id, at(ms, 0),
+        Recurring(id: '', section: 'credit', name: 'OTTO', amount: 20, dueDay: 7, endDate: end));
+    final saved = (await pc.templateOf(t.id))!;
+    expect((saved.name, saved.amount, saved.dueDay, saved.endDate, saved.active), ('OTTO', 20, 7, end, true));
+    expect((await pc.monthData(at(ms, 0))).of(Section.credit).single.templateId, t.id);
+    final next = (await pc.monthData(at(ms, 1))).of(Section.credit);
+    expect({for (final e in next) e.id: e.templateId}, {same.id: t.id, other.id: null});
+    expect((await pc.monthData(at(ms, 2))).of(Section.credit), isEmpty, reason: 'nach der letzten Buchung');
+    expect((await pc.syncTemplates(at(ms, 0))).added, 0);
+  });
+
+  test('Monatlich wiederholen: Bargeld-Posten und Fälligkeit im Folgemonat', () async {
+    await resetMonths();
+    final ms = await pc.months();
+    final next = at(ms, 1);
+    final b = await pc.addBudget(Budget(id: '', monthId: at(ms, 0).id, name: 'Kino', budget: 30, spent: 30, sortOrder: 9));
+    final t = await pc.makeRecurring(b.id, at(ms, 0), Recurring(id: '', section: 'budget', name: 'Kino', amount: 30));
+    final e = await pc.addEntry(Entry(id: '', monthId: at(ms, 0).id, section: Section.credit, name: 'Rate', amount: 5, paid: true, sortOrder: 0));
+    await pc.makeRecurring(e.id, at(ms, 0), Recurring(id: '', section: 'credit', name: 'Rate', amount: 5, dueDay: 31));
+    final d = await pc.monthData(next);
+    final k = d.budgets.singleWhere((x) => x.templateId == t.id);
+    expect((k.budget, k.spent), (30, 0));
+    final r = d.of(Section.credit).single;
+    expect((r.paid, r.dueDate), (false, next.period(1).dueDateFor(31)));
+  });
+
   test('Vorlage mit löschen: offene Folgeposten weg, bezahlte und aktueller Monat bleiben', () async {
     final abo = await tpl('fixed', 'Abo', 10);
     await resetMonths();

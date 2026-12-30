@@ -56,6 +56,10 @@ Beträge sind vorgemerkt, Name und Abbuchungstag nicht (die weichen oft nur einm
 schon angelegten Folgemonaten ziehen mit, solange sie noch den alten Vorlagenwert tragen. Beim Löschen
 fragt die App, ob die Vorlage ebenfalls gelöscht werden soll. Von Hand angelegte Posten bleiben außen vor.
 
+**Monatlich wiederholen:** Dieser Schalter macht aus einem neuen oder vorhandenen Posten ohne Vorlage (Fixkosten,
+Kredite, eigene Bargeld-Posten) gleich eine Vorlage, bei Fixkosten und Krediten auf Wunsch mit „Letzte Buchung am“.
+Bereits angelegte Folgemonate bekommen den Posten ebenfalls.
+
 Bestehende Monate ändern sich nicht von selbst. **Vorlagen → „Mit Monat abgleichen“** (oder im
 Monatsmenü „Vorlagen abgleichen“) öffnet einen Dialog: Bereiche (Fixkosten, Kredite, Bargeld) und
 Monate wählen. Fehlende Posten werden ergänzt, Beträge/Fälligkeiten noch offener Posten

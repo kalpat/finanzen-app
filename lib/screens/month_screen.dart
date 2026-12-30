@@ -194,6 +194,19 @@ class _MonthScreenState extends State<MonthScreen> with TickerProviderStateMixin
     if (mounted) snack(context, 'Vorlage „${l.template.name}“ angepasst.');
   }
 
+  static final _weekName = RegExp(r'^\s*Woche \d+\s*$');
+
+  /// Auswahl „Monatlich wiederholen“ – nur im aktuellen oder einem späteren Monat
+  Future<RepeatChoice?> _repeatChoice() async =>
+      await guard(context, () => repo.isCurrentOrLater(_current!)) == true ? RepeatChoice() : null;
+
+  Future<void> _makeRecurring(RepeatChoice c, String postId, String section, String name, double amount, int? day) async {
+    if (!c.on || !mounted) return;
+    final t = await guard(context, () => repo.makeRecurring(postId, _current!,
+        Recurring(id: '', section: section, name: name, amount: amount, dueDay: day, endDate: c.endDate)));
+    if (t != null && mounted) snack(context, 'Vorlage „${t.name}“ angelegt.');
+  }
+
   /// null = abgebrochen, false = nur hier löschen, true = Vorlage ebenfalls löschen
   Future<bool?> _confirmDelete(BuildContext c, String title, String name, TemplateLink? link) async {
     if (link == null) return await confirm(c, title, '„$name“ wird entfernt.') ? false : null;
@@ -223,6 +236,7 @@ class _MonthScreenState extends State<MonthScreen> with TickerProviderStateMixin
     var deferred = e?.deferred ?? false;
     var due = e?.dueDate;
     final link = await _templateLink(e?.templateId);
+    final repeat = section.hasPaid && link == null && !(e?.isCarried ?? false) ? await _repeatChoice() : null;
     if (!mounted) return;
     final form = GlobalKey<FormState>();
     final ok = await showDialog<bool>(context: context, builder: (c) => StatefulBuilder(builder: (c, setS) => AlertDialog(
@@ -237,6 +251,7 @@ class _MonthScreenState extends State<MonthScreen> with TickerProviderStateMixin
           DateField(value: due, label: 'Fällig am', onChanged: (d) => setS(() => due = d)),
         ],
         if (link != null) TemplateSyncBox(link: link, name: name, amount: amount, oldName: e!.name, oldAmount: e.amount, oldDue: e.dueDate, due: due),
+        if (repeat != null) RepeatBox(choice: repeat, day: section.hasDue ? due?.day : null),
         if (e != null && e.isCarried) Padding(
           padding: const EdgeInsets.only(top: 8),
           child: Row(children: [
@@ -278,6 +293,7 @@ class _MonthScreenState extends State<MonthScreen> with TickerProviderStateMixin
             snack(context, 'Fehler: $err');
           }
           if (saved != null && link != null) await _syncBack(link, entry.name, entry.amount, entry.dueDate);
+          if (saved != null && repeat != null) await _makeRecurring(repeat, saved.id, section.db, entry.name, entry.amount, due?.day);
           if (saved != null && deferred != (e?.deferred ?? false)) {
             final sv = saved;
             await guard(context, () => repo.setDeferred(sv, _current!, deferred));
@@ -296,6 +312,8 @@ class _MonthScreenState extends State<MonthScreen> with TickerProviderStateMixin
     var from = b?.dateFrom;
     var to = b?.dateTo;
     final link = await _templateLink(b?.templateId);
+    // Bargeldwochen entstehen ohnehin in jedem Monat neu
+    final repeat = link == null && !_weekName.hasMatch(b?.name ?? '') ? await _repeatChoice() : null;
     if (!mounted) return;
     final form = GlobalKey<FormState>();
     final ok = await showDialog<bool>(context: context, builder: (c) => StatefulBuilder(builder: (c, setS) => AlertDialog(
@@ -314,6 +332,8 @@ class _MonthScreenState extends State<MonthScreen> with TickerProviderStateMixin
         const SizedBox(height: 12),
         MoneyField(controller: spent, label: 'Übertragen / ausgegeben', allowNegative: false),
         if (link != null) TemplateSyncBox(link: link, name: name, amount: budget, oldName: b!.name, oldAmount: b.budget),
+        if (repeat != null) ListenableBuilder(listenable: name, builder: (_, _) =>
+            _weekName.hasMatch(name.text) ? const SizedBox.shrink() : RepeatBox(choice: repeat, withEnd: false)),
       ]))),
       actions: [
         if (b != null) TextButton(onPressed: () async {
@@ -330,8 +350,15 @@ class _MonthScreenState extends State<MonthScreen> with TickerProviderStateMixin
           final nb = Budget(id: b?.id ?? '', monthId: _current!.id, name: name.text.trim(), dateFrom: from, dateTo: to,
               budget: parseMoney(budget.text)!, spent: parseMoney(spent.text)!, sortOrder: b?.sortOrder ?? (_data?.budgets.length ?? 0),
               templateId: b?.templateId);
-          final saved = await guard(context, () async { b == null ? await repo.addBudget(nb) : await repo.updateBudget(nb); return true; });
-          if (saved == true && link != null) await _syncBack(link, nb.name, nb.budget, null);
+          final savedId = await guard(context, () async {
+            if (b == null) return (await repo.addBudget(nb)).id;
+            await repo.updateBudget(nb);
+            return b.id;
+          });
+          if (savedId != null && link != null) await _syncBack(link, nb.name, nb.budget, null);
+          if (savedId != null && repeat != null && !_weekName.hasMatch(nb.name)) {
+            await _makeRecurring(repeat, savedId, 'budget', nb.name, nb.budget, null);
+          }
           if (c.mounted) Navigator.pop(c, true);
         }, child: const Text('Speichern')),
       ],

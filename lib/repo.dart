@@ -492,6 +492,43 @@ class Repo {
     }));
   }
 
+  /// Aus einem Monatsposten (Tabelle entries oder budgets) eine Vorlage machen: Posten verknüpfen und in
+  /// schon angelegte Monate nach [m] übernehmen. Steht er dort bereits von Hand (gleicher Name und
+  /// Betrag, noch offen), wird er verknüpft statt doppelt angelegt.
+  Future<Recurring> makeRecurring(String postId, Month m, Recurring r) async {
+    final startDay = (await settings()).periodStartDay;
+    final t = Recurring.fromMap({...r.toInsert(), 'id': newId()});
+    final isBudget = t.section == 'budget';
+    final table = isBudget ? 'budgets' : 'entries';
+    await _write((d) => d.transaction((tx) async {
+      final order = await tx.rawQuery('select coalesce(max(sort_order), -1) + 1 as n from recurring where section = ?', [t.section]);
+      t.sortOrder = (order.first['n'] as num).toInt();
+      await tx.insert('recurring', {...t.toInsert(), 'id': t.id});
+      await tx.update(table, {'template_id': t.id}, where: 'id = ?', whereArgs: [postId]);
+      final known = {for (final x in await tx.query('recurring', columns: ['id'])) x['id']};
+      for (final next in await _monthsAfter(tx, m)) {
+        final period = next.period(startDay);
+        if (!t.appliesTo(period)) continue;
+        final open = isBudget
+            ? await tx.query('budgets', where: 'month_id = ? and name = ? and budget = ? and spent = 0', whereArgs: [next.id, t.name, t.amount])
+            : await tx.query('entries', where: 'month_id = ? and section = ? and name = ? and amount = ? and paid = 0 and deferred = 0 and origin_id is null',
+                whereArgs: [next.id, t.section, t.name, t.amount]);
+        final same = open.where((x) => !known.contains(x['template_id'])).firstOrNull;
+        if (same != null) {
+          await tx.update(table, {'template_id': t.id}, where: 'id = ?', whereArgs: [same['id']]);
+        } else if (isBudget) {
+          await tx.insert('budgets', {...Budget(id: '', monthId: next.id, name: t.name, dateFrom: period.from, dateTo: period.to,
+              budget: t.amount, spent: 0, sortOrder: 100 + t.sortOrder, templateId: t.id).toInsert(), 'id': newId()});
+        } else {
+          await tx.insert('entries', {...Entry(id: '', monthId: next.id, section: SectionX.fromDb(t.section), name: t.name, amount: t.amount,
+              paid: false, dueDate: t.dueDay == null ? null : period.dueDateFor(t.dueDay!), sortOrder: t.sortOrder, templateId: t.id).toInsert(),
+              'id': newId(), 'created_at': _now()});
+        }
+      }
+    }));
+    return t;
+  }
+
   /// Vorlage löschen und ihre noch offenen Posten in den Monaten nach [m] mit entfernen.
   Future<void> deleteTemplateFrom(String templateId, Month m) => _write((d) => d.transaction((tx) async {
         await tx.delete('recurring', where: 'id = ?', whereArgs: [templateId]);

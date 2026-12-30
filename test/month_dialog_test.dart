@@ -33,7 +33,7 @@ void main() {
     return result as T;
   }
 
-  Future<void> start(WidgetTester t) async {
+  Future<void> start(WidgetTester t, {String open = 'Strom'}) async {
     t.view.physicalSize = const Size(1400, 1000);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -49,7 +49,7 @@ void main() {
     });
     await t.pumpWidget(const MaterialApp(home: Scaffold(body: MonthScreen(version: 0))));
     await settle(t);
-    await t.tap(find.text('Strom'));
+    await t.tap(open == '+' ? find.byIcon(Icons.add).first : find.text(open));
     await settle(t);
   }
 
@@ -91,6 +91,31 @@ void main() {
     final (tpl, months) = await state(t);
     expect(tpl, 77);
     expect(months, [90, 77]);
+    await stop(t);
+  });
+
+  for (final on in [true, false]) {
+    testWidgets('Neuer Posten, Monatlich wiederholen ${on ? 'an' : 'aus'}', (t) async {
+      await start(t, open: '+');
+      await t.enterText(find.widgetWithText(TextFormField, 'Bezeichnung'), 'Verein');
+      await t.enterText(amountField(), '12,50');
+      if (on) {
+        await t.tap(find.text('Monatlich wiederholen'));
+        await t.pump();
+        expect(find.text('Letzte Buchung am (leer = unbegrenzt)'), findsOneWidget);
+      }
+      await t.tap(find.text('Speichern'));
+      await settle(t);
+      expect((await state(t)).$2.where((v) => v == 12.5).length, on ? 2 : 1);
+      final names = (await drive(t, repo.recurring)).map((r) => r.name);
+      expect(names.contains('Verein'), on);
+      await stop(t);
+    });
+  }
+
+  testWidgets('Posten aus einer Vorlage zeigen den Schalter nicht', (t) async {
+    await start(t);
+    expect(find.text('Monatlich wiederholen'), findsNothing);
     await stop(t);
   });
 
