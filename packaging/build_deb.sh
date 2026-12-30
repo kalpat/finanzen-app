@@ -16,6 +16,19 @@ ARCH=amd64
 OUT=build/deb
 PKG="$OUT/${APP}_${VERSION}_${ARCH}"
 
+# Manche Toolchains (conda-Sysroot) liefern eine Startdatei Scrt1.o mit dem Vermerk "braucht x86-64-v2/v3".
+# Der landet sonst im Programm und verhindert den Start auf älteren CPUs, obwohl der Code selbst für jede
+# x86-64-CPU gebaut ist. Deshalb eine Kopie ohne den Vermerk einbinden.
+CRT=$("${CXX:-clang++}" -print-file-name=Scrt1.o)
+if LC_ALL=C readelf -n "$CRT" 2>/dev/null | grep -qE "x86-64-v[234]"; then
+  mkdir -p build/crt
+  for f in Scrt1.o crt1.o; do
+    objcopy --remove-section .note.gnu.property "$("${CXX:-clang++}" -print-file-name=$f)" "build/crt/$f"
+  done
+  export LDFLAGS="${LDFLAGS:-} -B'$PWD/build/crt'"
+  rm -f build/linux/x64/release/CMakeCache.txt # LDFLAGS wirken nur beim ersten Konfigurieren
+fi
+
 flutter build linux --release
 
 rm -rf "$OUT"; mkdir -p "$PKG/DEBIAN" "$PKG/opt/$APP" "$PKG/usr/bin" "$PKG/usr/share/applications" "$PKG/usr/share/icons/hicolor/256x256/apps"
