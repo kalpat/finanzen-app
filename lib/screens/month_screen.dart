@@ -4,6 +4,7 @@ import '../repo.dart';
 import '../widgets/common.dart';
 import '../widgets/sync_dialog.dart';
 import '../widgets/selection.dart';
+import '../widgets/template_sync.dart';
 
 /// Monatsansicht – entspricht einem Monatsblatt der Excel.
 class MonthScreen extends StatefulWidget {
@@ -176,6 +177,29 @@ class _MonthScreenState extends State<MonthScreen> with TickerProviderStateMixin
   }
 
   // ---------- Dialoge ----------
+  /// Verbindung zur Vorlage – nur wenn es sie noch gibt und der Monat der aktuelle oder ein späterer ist.
+  Future<TemplateLink?> _templateLink(String? templateId) async {
+    if (templateId == null) return null;
+    return guard<TemplateLink?>(context, () async {
+      final t = await repo.templateOf(templateId);
+      return t != null && await repo.isCurrentOrLater(_current!) ? TemplateLink(t) : null;
+    });
+  }
+
+  /// Angehakte Änderungen in die Vorlage übernehmen
+  Future<void> _syncBack(TemplateLink l, String name, double amount, DateTime? due) async {
+    if (!l.any || !mounted) return;
+    await guard(context, () => repo.updateTemplateFrom(l.template.id, _current!,
+        name: l.name ? name : null, amount: l.amount ? amount : null, dueDay: l.due ? due?.day : null));
+    if (mounted) snack(context, 'Vorlage „${l.template.name}“ angepasst.');
+  }
+
+  /// null = abgebrochen, false = nur hier löschen, true = Vorlage ebenfalls löschen
+  Future<bool?> _confirmDelete(BuildContext c, String title, String name, TemplateLink? link) async {
+    if (link == null) return await confirm(c, title, '„$name“ wird entfernt.') ? false : null;
+    return showDeleteWithTemplateDialog(c, title: title, name: name, template: link.template, monthLabel: _current!.label);
+  }
+
   Future<void> _editNetIncome() async {
     final ctl = TextEditingController(text: _current!.netIncome.toStringAsFixed(2).replaceAll('.', ','));
     final form = GlobalKey<FormState>();
@@ -198,6 +222,8 @@ class _MonthScreenState extends State<MonthScreen> with TickerProviderStateMixin
     var paid = e?.paid ?? !section.hasPaid;
     var deferred = e?.deferred ?? false;
     var due = e?.dueDate;
+    final link = await _templateLink(e?.templateId);
+    if (!mounted) return;
     final form = GlobalKey<FormState>();
     final ok = await showDialog<bool>(context: context, builder: (c) => StatefulBuilder(builder: (c, setS) => AlertDialog(
       title: Text(e == null ? '${section.title}: neu' : '${section.title}: bearbeiten'),
@@ -210,6 +236,7 @@ class _MonthScreenState extends State<MonthScreen> with TickerProviderStateMixin
           const SizedBox(height: 12),
           DateField(value: due, label: 'Fällig am', onChanged: (d) => setS(() => due = d)),
         ],
+        if (link != null) TemplateSyncBox(link: link, name: name, amount: amount, oldName: e!.name, oldAmount: e.amount, oldDue: e.dueDate, due: due),
         if (e != null && e.isCarried) Padding(
           padding: const EdgeInsets.only(top: 8),
           child: Row(children: [
@@ -230,10 +257,12 @@ class _MonthScreenState extends State<MonthScreen> with TickerProviderStateMixin
       ]))),
       actions: [
         if (e != null) TextButton(onPressed: () async {
-          if (await confirm(c, 'Eintrag löschen?', '„${e.name}“ wird entfernt.')) {
-            await guard(context, () => repo.deleteEntry(e.id));
-            if (c.mounted) Navigator.pop(c, true);
-          }
+          final choice = await _confirmDelete(c, 'Eintrag löschen?', e.name, link);
+          if (choice == null) return;
+          if (!mounted) return;
+          await guard(context, () => repo.deleteEntry(e.id));
+          if (choice && mounted) await guard(context, () => repo.deleteTemplateFrom(link!.template.id, _current!));
+          if (c.mounted) Navigator.pop(c, true);
         }, child: const Text('Löschen')),
         TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Abbrechen')),
         FilledButton(onPressed: () async {
@@ -248,6 +277,7 @@ class _MonthScreenState extends State<MonthScreen> with TickerProviderStateMixin
           } catch (err) {
             snack(context, 'Fehler: $err');
           }
+          if (saved != null && link != null) await _syncBack(link, entry.name, entry.amount, entry.dueDate);
           if (saved != null && deferred != (e?.deferred ?? false)) {
             final sv = saved;
             await guard(context, () => repo.setDeferred(sv, _current!, deferred));
@@ -265,6 +295,8 @@ class _MonthScreenState extends State<MonthScreen> with TickerProviderStateMixin
     final spent = TextEditingController(text: b == null ? '0' : b.spent.toStringAsFixed(2).replaceAll('.', ','));
     var from = b?.dateFrom;
     var to = b?.dateTo;
+    final link = await _templateLink(b?.templateId);
+    if (!mounted) return;
     final form = GlobalKey<FormState>();
     final ok = await showDialog<bool>(context: context, builder: (c) => StatefulBuilder(builder: (c, setS) => AlertDialog(
       title: Text(b == null ? 'Budget: neu' : 'Budget: bearbeiten'),
@@ -281,20 +313,25 @@ class _MonthScreenState extends State<MonthScreen> with TickerProviderStateMixin
         MoneyField(controller: budget, label: 'Budget', allowNegative: false),
         const SizedBox(height: 12),
         MoneyField(controller: spent, label: 'Übertragen / ausgegeben', allowNegative: false),
+        if (link != null) TemplateSyncBox(link: link, name: name, amount: budget, oldName: b!.name, oldAmount: b.budget),
       ]))),
       actions: [
         if (b != null) TextButton(onPressed: () async {
-          if (await confirm(c, 'Budget löschen?', '„${b.name}“ wird entfernt.')) {
-            await guard(context, () => repo.deleteBudget(b.id));
-            if (c.mounted) Navigator.pop(c, true);
-          }
+          final choice = await _confirmDelete(c, 'Budget löschen?', b.name, link);
+          if (choice == null) return;
+          if (!mounted) return;
+          await guard(context, () => repo.deleteBudget(b.id));
+          if (choice && mounted) await guard(context, () => repo.deleteTemplateFrom(link!.template.id, _current!));
+          if (c.mounted) Navigator.pop(c, true);
         }, child: const Text('Löschen')),
         TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Abbrechen')),
         FilledButton(onPressed: () async {
           if (!form.currentState!.validate()) return;
           final nb = Budget(id: b?.id ?? '', monthId: _current!.id, name: name.text.trim(), dateFrom: from, dateTo: to,
-              budget: parseMoney(budget.text)!, spent: parseMoney(spent.text)!, sortOrder: b?.sortOrder ?? (_data?.budgets.length ?? 0));
-          await guard(context, () => b == null ? repo.addBudget(nb) : repo.updateBudget(nb));
+              budget: parseMoney(budget.text)!, spent: parseMoney(spent.text)!, sortOrder: b?.sortOrder ?? (_data?.budgets.length ?? 0),
+              templateId: b?.templateId);
+          final saved = await guard(context, () async { b == null ? await repo.addBudget(nb) : await repo.updateBudget(nb); return true; });
+          if (saved == true && link != null) await _syncBack(link, nb.name, nb.budget, null);
           if (c.mounted) Navigator.pop(c, true);
         }, child: const Text('Speichern')),
       ],

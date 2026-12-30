@@ -154,6 +154,8 @@ class Repo {
         await _raiseConflict(incoming);
       }
     }
+    // Doppelte Vorlagen-Posten aus früheren Zusammenführungen aufräumen
+    if (await _removeDuplicates()) _dirty = true;
     // Aktuellen und nächsten Monat automatisch bereitstellen
     final st = await settings();
     final (y, m) = Period.monthFor(DateTime.now(), st.periodStartDay);
@@ -292,7 +294,8 @@ class Repo {
             // Doppelter Monat: nur Netto übernehmen, wenn jünger
             final local = (await d.query('months', where: 'id = ?', whereArgs: [idMap[id]])).first;
             if (mt(r['mtime']) > mt(local['mtime'])) {
-              await d.update('months', {'net_income': r['net_income'], 'updated_at': r['updated_at'], 'mtime': r['mtime']}, where: 'id = ?', whereArgs: [idMap[id]]);
+              await d.update('months', {'net_income': r['net_income'], 'period_from': r['period_from'], 'period_to': r['period_to'],
+                'updated_at': r['updated_at'], 'mtime': r['mtime']}, where: 'id = ?', whereArgs: [idMap[id]]);
               changed = true;
             }
             continue;
@@ -331,7 +334,65 @@ class Repo {
     } finally {
       await d.execute('detach database other');
     }
+    if (await _removeDuplicates()) changed = true;
     return changed;
+  }
+
+  /// Haben zwei Geräte denselben Monat unabhängig voneinander angelegt, bringt jedes seinen eigenen
+  /// Satz Vorlagen-Posten und Bargeldwochen mit. Pro Monat und Vorlage bleibt einer stehen: bezahlt
+  /// vor nicht bezahlbar vor bearbeitet vor unberührt. Bei Gleichstand entscheidet die ID, damit alle
+  /// Geräte denselben behalten. Mehrere bezahlte Posten mit verschiedenen Beträgen bleiben alle stehen.
+  Future<bool> _removeDuplicates() async {
+    final d = db;
+    int mt(Map<String, Object?> r) => (r['mtime'] as num?)?.toInt() ?? 0;
+    // Unberührt = Änderungszeit entspricht der Anlagezeit. created_at ist Ortszeit ohne Zone, mtime UTC:
+    // Verglichen wird modulo 15 Minuten, damit jedes Gerät in jeder Zeitzone gleich entscheidet.
+    bool edited(Map<String, Object?> r) {
+      final c = DateTime.tryParse('${r['created_at']}Z');
+      return c != null && (mt(r) - c.millisecondsSinceEpoch + 1000) % (15 * 60 * 1000) > 3000;
+    }
+    int entryRank(Map<String, Object?> r) => r['paid'] == 1 ? 3 : r['deferred'] == 1 ? 2 : edited(r) ? 1 : 0;
+    final drop = <(String, String)>[];
+
+    final entries = <String, List<Map<String, Object?>>>{};
+    for (final r in await d.query('entries', where: 'template_id is not null and origin_id is null')) {
+      entries.putIfAbsent('${r['month_id']}|${r['template_id']}', () => []).add(r);
+    }
+    for (final g in entries.values.where((g) => g.length > 1)) {
+      g.sort((a, b) {
+        final rank = entryRank(b).compareTo(entryRank(a));
+        if (rank != 0) return rank;
+        final time = entryRank(a) == 0 ? 0 : mt(b).compareTo(mt(a));
+        return time != 0 ? time : (a['id'] as String).compareTo(b['id'] as String);
+      });
+      for (final r in g.skip(1)) {
+        if (r['paid'] == 1 && r['amount'] != g.first['amount']) continue;
+        drop.add(('entries', r['id'] as String));
+      }
+    }
+
+    final budgets = <String, List<Map<String, Object?>>>{};
+    for (final r in await d.query('budgets', where: 'template_id is not null or date_from is not null')) {
+      final key = r['template_id'] ?? '${r['name']}|${r['date_from']}|${r['date_to']}';
+      budgets.putIfAbsent('${r['month_id']}|$key', () => []).add(r);
+    }
+    for (final g in budgets.values.where((g) => g.length > 1)) {
+      double spent(Map<String, Object?> r) => (r['spent'] as num).toDouble();
+      g.sort((a, b) {
+        final used = (spent(b) != 0 ? 1 : 0).compareTo(spent(a) != 0 ? 1 : 0);
+        return used != 0 ? used : (a['id'] as String).compareTo(b['id'] as String);
+      });
+      for (final r in g.skip(1)) {
+        if (spent(r) != 0 && spent(r) != spent(g.first)) continue;
+        drop.add(('budgets', r['id'] as String));
+      }
+    }
+
+    if (drop.isEmpty) return false;
+    final b = d.batch();
+    for (final (table, id) in drop) { b.delete(table, where: 'id = ?', whereArgs: [id]); }
+    await b.commit(noResult: true);
+    return true;
   }
 
   // ---------- Sicherungen ----------
@@ -384,6 +445,67 @@ class Repo {
   Future<void> updateRecurring(Recurring r) => _write((d) => d.update('recurring', r.toInsert(), where: 'id = ?', whereArgs: [r.id]));
   Future<void> deleteRecurring(String id) => _write((d) => d.delete('recurring', where: 'id = ?', whereArgs: [id]));
 
+  /// Vorlage, aus der ein Monatsposten entstanden ist (null = keine oder inzwischen gelöscht).
+  Future<Recurring?> templateOf(String? templateId) async {
+    if (templateId == null) return null;
+    final r = await db.query('recurring', where: 'id = ?', whereArgs: [templateId]);
+    return r.isEmpty ? null : Recurring.fromMap(r.first);
+  }
+
+  /// Ist [m] der aktuelle oder ein späterer Monat? Nur dort wirken Änderungen auf Vorlagen zurück.
+  /// Ein Monat mit eigenem, längerem Zeitraum gilt bis zu dessen Ende als aktuell.
+  Future<bool> isCurrentOrLater(Month m) async {
+    final now = DateTime.now(), startDay = (await settings()).periodStartDay;
+    final (y, mo) = Period.monthFor(now, startDay);
+    return m.year * 12 + m.month >= y * 12 + mo || !m.period(startDay).to.isBefore(DateTime(now.year, now.month, now.day));
+  }
+
+  /// Änderungen an einem Monatsposten in seine Vorlage übernehmen. Nur die übergebenen Felder ändern
+  /// sich. Schon angelegte Monate nach [m] ziehen mit, soweit ihr Posten noch offen ist und dort den
+  /// alten Vorlagenwert trägt; von Hand Angepasstes und Bezahltes bleibt.
+  Future<void> updateTemplateFrom(String templateId, Month m, {String? name, double? amount, int? dueDay}) async {
+    final t = await templateOf(templateId);
+    if (t == null) return;
+    final st = await settings();
+    final day = t.section == 'budget' ? null : dueDay;
+    await _write((d) => d.transaction((tx) async {
+      await tx.update('recurring', {'name': ?name, 'amount': ?amount, 'due_day': ?day}, where: 'id = ?', whereArgs: [t.id]);
+      for (final next in await _monthsAfter(tx, m)) {
+        if (t.section == 'budget') {
+          for (final b in (await tx.query('budgets', where: 'month_id = ? and template_id = ? and spent = 0', whereArgs: [next.id, t.id])).map(Budget.fromMap)) {
+            final upd = {if (name != null && b.name == t.name) 'name': name, if (amount != null && b.budget == t.amount) 'budget': amount};
+            if (upd.isNotEmpty) await tx.update('budgets', upd, where: 'id = ?', whereArgs: [b.id]);
+          }
+          continue;
+        }
+        final period = next.period(st.periodStartDay);
+        final oldDue = t.dueDay == null ? null : period.dueDateFor(t.dueDay!);
+        for (final e in (await tx.query('entries', where: _openFromTemplate, whereArgs: [next.id, t.id])).map(Entry.fromMap)) {
+          final upd = {
+            if (name != null && e.name == t.name) 'name': name,
+            if (amount != null && e.amount == t.amount) 'amount': amount,
+            if (day != null && e.dueDate == oldDue) 'due_date': period.dueDateFor(day).toIso8601String().substring(0, 10),
+          };
+          if (upd.isNotEmpty) await tx.update('entries', upd, where: 'id = ?', whereArgs: [e.id]);
+        }
+      }
+    }));
+  }
+
+  /// Vorlage löschen und ihre noch offenen Posten in den Monaten nach [m] mit entfernen.
+  Future<void> deleteTemplateFrom(String templateId, Month m) => _write((d) => d.transaction((tx) async {
+        await tx.delete('recurring', where: 'id = ?', whereArgs: [templateId]);
+        for (final next in await _monthsAfter(tx, m)) {
+          await tx.delete('entries', where: _openFromTemplate, whereArgs: [next.id, templateId]);
+          await tx.delete('budgets', where: 'month_id = ? and template_id = ? and spent = 0', whereArgs: [next.id, templateId]);
+        }
+      }));
+
+  static const _openFromTemplate = 'month_id = ? and template_id = ? and paid = 0 and deferred = 0 and origin_id is null';
+
+  Future<List<Month>> _monthsAfter(DatabaseExecutor d, Month m) async =>
+      (await d.query('months', where: 'year * 12 + month > ?', whereArgs: [m.year * 12 + m.month])).map(Month.fromMap).toList();
+
   /// Monat anlegen, falls er fehlt, und mit Vorlagen füllen. true = etwas geändert.
   Future<bool> _materialize(int year, int month, Settings st) async {
     final ex = await db.query('months', where: 'year = ? and month = ?', whereArgs: [year, month]);
@@ -424,14 +546,21 @@ class Repo {
     var added = 0, updated = 0, removed = 0;
     final b = db.batch();
     final appliedIds = templates.map((t) => t.id).toSet();
+    // Mehrere Vorlagen dürfen gleich heißen (z.B. zwei Raten beim selben Händler). Zugeordnet wird deshalb
+    // über die Vorlagen-ID; nur Posten ohne gültige Vorlage werden ersatzweise über den Namen übernommen,
+    // und jeder höchstens einmal.
+    final templateIds = all.map((t) => t.id).toSet();
+    final claimed = <String>{};
     for (final t in templates) {
       if (t.section == 'budget') {
-        final hit = budgets.where((x) => x.templateId == t.id || x.name.toLowerCase() == t.name.toLowerCase()).firstOrNull;
+        final hit = budgets.where((x) => x.templateId == t.id).firstOrNull ??
+            budgets.where((x) => !templateIds.contains(x.templateId) && !claimed.contains(x.id) && x.name.toLowerCase() == t.name.toLowerCase()).firstOrNull;
         if (hit == null) {
           b.insert('budgets', {...Budget(id: '', monthId: m.id, name: t.name, dateFrom: period.from, dateTo: period.to,
               budget: t.amount, spent: 0, sortOrder: 100 + t.sortOrder, templateId: t.id).toInsert(), 'id': newId()});
           added++;
         } else {
+          claimed.add(hit.id);
           final upd = <String, Object?>{'template_id': t.id};
           if (hit.spent == 0 && hit.budget != t.amount) { upd['budget'] = t.amount; updated++; }
           b.update('budgets', upd, where: 'id = ?', whereArgs: [hit.id]);
@@ -439,13 +568,16 @@ class Repo {
         continue;
       }
       final section = SectionX.fromDb(t.section);
-      final hit = entries.where((e) => e.section == section && !e.isCarried && (e.templateId == t.id || e.name.toLowerCase() == t.name.toLowerCase())).firstOrNull;
+      final own = entries.where((e) => e.section == section && !e.isCarried);
+      final hit = own.where((e) => e.templateId == t.id).firstOrNull ??
+          own.where((e) => !templateIds.contains(e.templateId) && !claimed.contains(e.id) && e.name.toLowerCase() == t.name.toLowerCase()).firstOrNull;
       final due = t.dueDay == null ? null : period.dueDateFor(t.dueDay!);
       if (hit == null) {
         b.insert('entries', {...Entry(id: '', monthId: m.id, section: section, name: t.name, amount: t.amount, paid: false,
             dueDate: due, sortOrder: t.sortOrder, templateId: t.id).toInsert(), 'id': newId(), 'created_at': _now()});
         added++;
       } else {
+        claimed.add(hit.id);
         final upd = <String, Object?>{'template_id': t.id};
         var changed = false;
         if (!hit.paid && hit.amount != t.amount) { upd['amount'] = t.amount; changed = true; }

@@ -50,6 +50,12 @@ angebrochene Randwochen anteilig (Tage/7 × Wochenbudget) – und lassen sich da
 Bereits übertragene Wochen und eigene Bargeld-Posten bleiben erhalten. „Standard verwenden“ setzt
 den Monat auf den Zahltag-Zeitraum zurück.
 
+**Vorlagen pflegen sich aus dem Monat heraus:** Änderst du im aktuellen oder einem späteren Monat einen
+Posten, der aus einer Vorlage stammt, bietet der Dialog an, die Änderung in die Vorlage zu übernehmen.
+Beträge sind vorgemerkt, Name und Abbuchungstag nicht (die weichen oft nur einmalig ab). Offene Posten in
+schon angelegten Folgemonaten ziehen mit, solange sie noch den alten Vorlagenwert tragen. Beim Löschen
+fragt die App, ob die Vorlage ebenfalls gelöscht werden soll. Von Hand angelegte Posten bleiben außen vor.
+
 Bestehende Monate ändern sich nicht von selbst. **Vorlagen → „Mit Monat abgleichen“** (oder im
 Monatsmenü „Vorlagen abgleichen“) öffnet einen Dialog: Bereiche (Fixkosten, Kredite, Bargeld) und
 Monate wählen. Fehlende Posten werden ergänzt, Beträge/Fälligkeiten noch offener Posten
@@ -79,7 +85,9 @@ Hilfsprozessen, damit ein hängendes Netzlaufwerk weder die Oberfläche noch das
 **Mehrere Geräte gleichzeitig:** Jede Zeile trägt ihre Änderungszeit, Löschungen werden vermerkt.
 Hat ein anderes Gerät die Cloud-Datei zwischenzeitlich geschrieben (erkannt am Inhalts-Hash), wird
 vor dem Upload zeilenweise zusammengeführt: die jüngere Änderung gewinnt, Löschungen setzen sich
-durch, was nur auf einem Gerät existiert, bleibt. Linux prüft alle 15 Sekunden, Android alle 30
+durch, was nur auf einem Gerät existiert, bleibt. Haben zwei Geräte denselben Monat unabhängig
+voneinander angelegt, bleibt pro Vorlage und Bargeldwoche nur ein Posten stehen (Bezahltes und
+Bearbeitetes hat Vorrang). Linux prüft alle 15 Sekunden, Android alle 30
 Sekunden und beim Zurückkehren in die App; „Neu laden“ erzwingt es. Die Android-App darf also offen bleiben.
 Eine leere oder fremde Cloud-Datei kann lokale Daten nicht mehr auslöschen, sie wird nur
 eingearbeitet. „Vorhandene Datenbank öffnen“ legt nie eine neue Datei an – bei Lesefehlern gibt

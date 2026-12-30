@@ -297,10 +297,11 @@ void main() {
     await r.checkRemote();
     expect(r.conflict, isNotNull);
     await r.resolveTakeRemote();
-    final months = await r.months();
-    final okt = await r.monthData(months.firstWhere((x) => x.year == 2026 && x.month == 10));
-    expect(okt.of(Section.fixed), isEmpty);                       // nichts aus der alten Kopie übernommen
-    expect(okt.budgets.length, lessThanOrEqualTo(5));             // keine doppelten Wochen
+    for (final x in await r.months()) {
+      final md = await r.monthData(x);
+      expect(md.of(Section.fixed), isEmpty);                      // nichts aus der alten Kopie übernommen
+      expect(md.budgets.length, lessThanOrEqualTo(5));            // keine doppelten Wochen
+    }
     expect((await r.settings()).netIncome, 3000.0);
     expect((await r.persons()).single.name, 'Max');
     // Neu öffnen mit vorhandener Arbeitskopie: bleibt die saubere Datenbank
@@ -340,7 +341,7 @@ void main() {
     final klarna = (await r.recurring()).firstWhere((x) => x.name == 'Klarna');
     expect(klarna.appliesTo(Period.of(2026, 12, 28)), isTrue);
     expect(klarna.appliesTo(Period.of(2027, 1, 28)), isFalse);
-    expect(klarna.isExpired(28), isFalse); // heute (Okt 2026) noch nicht abgelaufen
+    expect(Recurring(id: '', section: 'credit', name: 'neu', amount: 1, endDate: DateTime.now().add(const Duration(days: 40))).isExpired(28), isFalse);
     expect(Recurring(id: '', section: 'credit', name: 'alt', amount: 1, endDate: DateTime(2026, 1, 1)).isExpired(28), isTrue);
   });
 
